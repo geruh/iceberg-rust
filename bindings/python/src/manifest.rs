@@ -18,7 +18,7 @@
 use std::sync::Arc;
 
 use iceberg::spec::{
-    FieldSummary, FormatVersion, Manifest, ManifestEntry, ManifestFile, ManifestList,
+    FieldSummary, FormatVersion, Manifest, ManifestEntry, ManifestFile, ManifestList, StructType,
 };
 use pyo3::prelude::*;
 
@@ -27,6 +27,7 @@ use crate::data_file::PyDataFile;
 #[pyclass]
 pub struct PyManifest {
     inner: Manifest,
+    partition_type: Arc<StructType>,
 }
 
 #[pymethods]
@@ -36,11 +37,13 @@ impl PyManifest {
         // that are the ones that are either ADDED or EXISTING
         // so we can add a boolean to skip the DELETED entries right away before
         // moving it into the Python world
+        let partition_type = self.partition_type.clone();
         self.inner
             .entries()
             .iter()
             .map(|entry| PyManifestEntry {
                 inner: entry.clone(),
+                partition_type: partition_type.clone(),
             })
             .collect()
     }
@@ -164,6 +167,8 @@ impl crate::manifest::PyManifestFile {
 #[pyclass]
 pub struct PyManifestEntry {
     inner: Arc<ManifestEntry>,
+    /// The partition type needed for type conversion of partition values
+    partition_type: Arc<StructType>,
 }
 
 #[pymethods]
@@ -190,16 +195,23 @@ impl PyManifestEntry {
 
     #[getter]
     fn data_file(&self) -> PyDataFile {
-        PyDataFile::new(self.inner.data_file.clone())
+        PyDataFile::new(self.inner.data_file.clone(), self.partition_type.clone())
     }
 }
 
 #[pyfunction]
-pub fn read_manifest_entries(bs: &[u8]) -> PyManifest {
-    // TODO: Some error handling
-    PyManifest {
-        inner: Manifest::parse_avro(bs).unwrap(),
-    }
+pub fn read_manifest_entries(bs: &[u8]) -> PyResult<PyManifest> {
+    let manifest = Manifest::parse_avro(bs)
+        .map_err(crate::error::to_py_err)?;
+    let metadata = manifest.metadata();
+    let partition_type = metadata
+        .partition_spec()
+        .partition_type(metadata.schema())
+        .map_err(crate::error::to_py_err)?;
+    Ok(PyManifest {
+        inner: manifest,
+        partition_type: Arc::new(partition_type),
+    })
 }
 
 #[pyclass]

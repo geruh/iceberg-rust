@@ -16,6 +16,7 @@
 # under the License.
 
 
+import decimal
 from tempfile import TemporaryDirectory
 from typing import (
     Any,
@@ -30,6 +31,7 @@ from pyiceberg.partitioning import PartitionField, PartitionSpec
 from pyiceberg.schema import Schema
 from pyiceberg.transforms import IdentityTransform, DayTransform
 from pyiceberg.types import (
+    DecimalType,
     IntegerType,
     NestedField,
     TimestampType,
@@ -82,10 +84,26 @@ def avro_schema_manifest_entry() -> Dict[str, Any]:
                                     {
                                         "field-id": 1001,
                                         "default": None,
-                                        "name": "tpep_pickup_datetime",
+                                        "name": "tpep_pickup_day",
                                         "type": [
                                             "null",
                                             {"type": "int", "logicalType": "date"},
+                                        ],
+                                    },
+                                    {
+                                        "field-id": 1002,
+                                        "default": None,
+                                        "name": "amount",
+                                        "type": [
+                                            "null",
+                                            {
+                                                "type": "fixed",
+                                                "size": 5,
+                                                "name": "decimal_fixed",
+                                                "logicalType": "decimal",
+                                                "precision": 10,
+                                                "scale": 2,
+                                            },
                                         ],
                                     },
                                 ],
@@ -322,7 +340,11 @@ manifest_entry_records = [
         "data_file": {
             "file_path": "/home/iceberg/warehouse/nyc/taxis_partitioned/data/VendorID=null/00000-633-d8a4223e-dc97-45a1-86e1-adaba6e8abd7-00001.parquet",
             "file_format": "PARQUET",
-            "partition": {"VendorID": 1, "tpep_pickup_datetime": 1925},
+            "partition": {
+                "VendorID": 1,
+                "tpep_pickup_day": 1925,
+                "amount": decimal.Decimal("123.45"),
+            },
             "record_count": 19513,
             "file_size_in_bytes": 388872,
             "block_size_in_bytes": 67108864,
@@ -358,7 +380,11 @@ manifest_entry_records = [
         "data_file": {
             "file_path": "/home/iceberg/warehouse/nyc/taxis_partitioned/data/VendorID=1/00000-633-d8a4223e-dc97-45a1-86e1-adaba6e8abd7-00002.parquet",
             "file_format": "PARQUET",
-            "partition": {"VendorID": 1, "tpep_pickup_datetime": None},
+            "partition": {
+                "VendorID": 1,
+                "tpep_pickup_day": None,
+                "amount": decimal.Decimal("0.01"),
+            },
             "record_count": 95050,
             "file_size_in_bytes": 1265950,
             "block_size_in_bytes": 67108864,
@@ -396,14 +422,16 @@ def test_schema() -> Schema:
     return Schema(
         NestedField(1, "VendorID", IntegerType(), False),
         NestedField(2, "tpep_pickup_datetime", TimestampType(), False),
+        NestedField(3, "amount", DecimalType(10, 2), False),
     )
 
 
 @pytest.fixture(scope="session")
-def test_partition_spec() -> Schema:
+def test_partition_spec() -> PartitionSpec:
     return PartitionSpec(
         PartitionField(1, 1000, IdentityTransform(), "VendorID"),
         PartitionField(2, 1001, DayTransform(), "tpep_pickup_day"),
+        PartitionField(3, 1002, IdentityTransform(), "amount"),
     )
 
 

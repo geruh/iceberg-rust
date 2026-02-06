@@ -15,7 +15,9 @@
 # specific language governing permissions and limitations
 # under the License.
 
+import decimal
 from typing import Any, List
+
 import pytest
 
 
@@ -53,9 +55,7 @@ def fetch_manifest_entry(
             content=DataFileContent(entry.data_file.content),
             file_path=entry.data_file.file_path,
             file_format=FileFormat(entry.data_file.file_format),
-            partition=[
-                p.value() if p is not None else None for p in entry.data_file.partition
-            ],
+            partition=list(entry.data_file.partition),
             record_count=entry.data_file.record_count,
             file_size_in_bytes=entry.data_file.file_size_in_bytes,
             column_sizes=entry.data_file.column_sizes,
@@ -85,7 +85,6 @@ def fetch_manifest_entry(
         if not discard_deleted or entry.status != ManifestEntryStatus.DELETED
     ]
 
-
 def test_read_manifest_entry(generated_manifest_entry_file: str) -> None:
     # manifest = ManifestFile.from_args(
     #     manifest_path=generated_manifest_entry_file,
@@ -114,7 +113,10 @@ def test_read_manifest_entry(generated_manifest_entry_file: str) -> None:
         == "/home/iceberg/warehouse/nyc/taxis_partitioned/data/VendorID=null/00000-633-d8a4223e-dc97-45a1-86e1-adaba6e8abd7-00001.parquet"
     )
     assert data_file.file_format == FileFormat.PARQUET
-    assert repr(data_file.partition) == "[1, None]"
+    assert data_file.partition[0] == 1
+    assert data_file.partition[1] == 1925  # date as days since epoch
+    assert isinstance(data_file.partition[2], decimal.Decimal)
+    assert data_file.partition[2] == decimal.Decimal("123.45")
     assert data_file.record_count == 19513
     assert data_file.file_size_in_bytes == 388872
     assert data_file.column_sizes == {
@@ -142,3 +144,55 @@ def test_read_manifest_entry(generated_manifest_entry_file: str) -> None:
     assert data_file.split_offsets == [4]
     assert data_file.equality_ids is None
     assert data_file.sort_order_id == 0
+
+def test_partition_values_are_python_native_types(generated_manifest_entry_file: str) -> None:
+    """Test that partition values are converted to native Python types."""
+    from pyiceberg_core import manifest
+
+    bs = PyArrowFileIO().new_input(f"file://{generated_manifest_entry_file}").open().read()
+    rust_manifest = manifest.read_manifest_entries(bs)
+
+    entries = rust_manifest.entries()
+    entry = entries[0]
+    data_file = entry.data_file
+
+    # Get partition values directly from the Rust data file
+    partition = data_file.partition
+
+    # Verify partition values are native Python types, not wrapper objects
+    assert len(partition) == 3
+
+    # First partition value should be a Python int (VendorID = 1)
+    vendor_id = partition[0]
+    assert isinstance(vendor_id, int), f"Expected int, got {type(vendor_id)}: {vendor_id!r}"
+    assert vendor_id == 1
+
+    # Second value is a date (days since epoch)
+    date_val = partition[1]
+    assert isinstance(date_val, int), f"Expected int for date, got {type(date_val)}: {date_val!r}"
+    assert date_val == 1925
+
+    # Third partition value should be a Python decimal.Decimal
+    assert isinstance(partition[2], decimal.Decimal), f"Expected decimal.Decimal, got {type(partition[2])}: {partition[2]!r}"
+    assert partition[2] == decimal.Decimal("123.45")
+
+def test_partition_with_null_values(generated_manifest_entry_file: str) -> None:
+    """Test that null partition values are correctly handled."""
+    from pyiceberg_core import manifest
+
+    bs = PyArrowFileIO().new_input(f"file://{generated_manifest_entry_file}").open().read()
+    rust_manifest = manifest.read_manifest_entries(bs)
+
+    entries = rust_manifest.entries()
+
+    # The second entry has VendorID=1 and tpep_pickup_datetime=None
+    entry = entries[1]
+    data_file = entry.data_file
+    partition = data_file.partition
+
+    assert len(partition) == 3
+    assert partition[0] == 1  # VendorID
+    assert partition[1] is None  # tpep_pickup_datetime is null
+    assert isinstance(partition[2], decimal.Decimal)
+    assert partition[2] == decimal.Decimal("0.01")
+
